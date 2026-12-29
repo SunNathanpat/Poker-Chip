@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Table chips</title>
-<meta name="description" content="Poker chips for two players using real cards.">
+<meta name="description" content="Poker chips for home games with real cards.">
 <meta name="theme-color" content="#7d1730">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%231f4fbf'/%3E%3Ccircle cx='16' cy='16' r='12' fill='none' stroke='%23fff' stroke-width='5' stroke-dasharray='6.3 6.3'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap">
@@ -38,6 +38,21 @@ input{display:block;width:100%;height:48px;margin-top:6px;padding:0 12px;border:
 .err{color:var(--go)!important;font-weight:650}
 hr{width:100%;border:0;border-top:2px solid var(--deep);margin:4px 0}
 
+/* many players */
+.others{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:3px;background:var(--felt)}
+.pl{padding:9px 11px;background:var(--deep);border:3px solid transparent;font-size:14px}
+.pl.on{border-color:var(--go)}.pl.no{opacity:.55}
+.pl .num{font-size:22px;margin:3px 0}.pl .d{width:22px;height:22px;font-size:12px}
+.pl small{display:block;min-height:20px;font-size:14px}
+.list{display:grid;gap:6px;margin:0;padding:0;list-style:none}
+.list li{display:flex;align-items:center;gap:8px;padding:4px 4px 4px 14px;min-height:52px;border-radius:10px;background:var(--deep);font-weight:650}
+.list li span{flex:1;overflow-wrap:anywhere}.list small{font-weight:500;color:var(--soft);font-size:14px}
+.list button{background:var(--rail)}
+.add{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.pick{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px}
+.pick [aria-pressed=true]{background:#fff;color:var(--goink)}
+dialog .list li{background:var(--rail);flex-wrap:wrap;padding:8px 8px 8px 12px}dialog .list button{background:var(--deep);font-size:15px;padding-inline:10px}
+.ctl{position:sticky;bottom:0}
 /* blind timer */
 .check{display:flex;align-items:center;gap:12px;min-height:44px}.check input{width:24px;height:24px;margin:0;accent-color:var(--go)}
 .levels{display:grid;gap:8px}
@@ -97,9 +112,9 @@ dialog li{padding:4px 0}
 <dialog id="menu" aria-label="Table menu"></dialog>
 
 <script id="engine">
-// Rules for two-player no-limit hold'em. No display or network code here.
+// Rules for no-limit hold'em with 2 to 22 players. No display or network code here.
 // game = {s: current state, hist: earlier states for undo}
-const HIST = 40;
+const HIST = 40, MAX = 22; // 22 players use 44 cards, plus 5 on the board and 3 burned
 const whole = (v, lo, hi) => {
   v = Number(v);
   if (!Number.isInteger(v) || v < lo || v > hi) throw Error('Use a whole number from ' + lo + ' to ' + hi + '.');
@@ -133,105 +148,158 @@ function timer(s, now) { // null when the game has fixed blinds
 }
 function newGame(names, cfg) {
   cfg = checkCfg(cfg);
-  return {hist: [], s: {rev: 1, cfg, names: [cleanName(names[0], 'Player 1'), cleanName(names[1], 'Player 2')],
-    stacks: [cfg.stack, cfg.stack], buyins: [cfg.stack, cfg.stack], bets: [0, 0], pot: 0, acted: [false, false],
-    button: 0, turn: 0, street: 0, phase: 'ready', runout: false, minRaise: cfg.bb, hand: 0, clock: {el: 0, at: 0}, extra: false, last: '', log: []}};
+  const all = v => names.map(() => v);
+  return {hist: [], s: {rev: 1, cfg, names: names.map((n, i) => cleanName(n, 'Player ' + (i + 1))),
+    stacks: all(cfg.stack), buyins: all(cfg.stack), out: all(false), // out: sitting out
+    live: all(false), bets: all(0), total: all(0), at: all(-1),      // this hand. at: the bet each player last acted on
+    button: 0, turn: 0, street: 0, phase: 'ready', runout: false, high: 0, minRaise: cfg.bb, pots: [], won: all(0),
+    hand: 0, clock: {el: 0, at: 0}, extra: false, last: '', log: []}};
 }
-const toCall = (s, p) => Math.min(s.stacks[p], Math.max(0, s.bets[1 - p] - s.bets[p]));
+function addSeat(g, name) { // also added to earlier states, so undo never removes a player
+  const n = g.s.names.length; if (n >= MAX) throw Error('This table is full.');
+  name = cleanName(name, 'Player ' + (n + 1));
+  for (let k = 2, base = name.slice(0, 13); g.s.names.includes(name); k++) name = base + ' ' + k;
+  const f = s => { const c = s.cfg.stack; return {...s, names: [...s.names, name], stacks: [...s.stacks, c], buyins: [...s.buyins, c], out: [...s.out, false],
+    live: [...s.live, false], bets: [...s.bets, 0], total: [...s.total, 0], at: [...s.at, -1], won: [...s.won, 0]}; };
+  return {s: {...f(g.s), rev: g.s.rev + 1}, hist: g.hist.map(f)};
+}
+const sum = a => a.reduce((x, y) => x + y, 0);
+const potOf = s => sum(s.total);
+const seatsWhere = (s, test) => s.names.map((_, i) => i).filter(test);
+const active = s => seatsWhere(s, i => s.stacks[i] > 0 && !s.out[i]);
+function after(s, from, test) { // first seat clockwise from `from` that passes, or -1
+  const n = s.names.length;
+  for (let k = 1; k <= n; k++) if (test((from + k) % n)) return (from + k) % n;
+  return -1;
+}
+const rivals = (s, p) => seatsWhere(s, i => i !== p && s.live[i] && s.stacks[i] > 0); // others who can still bet
+// The bet to match. If everyone else is all-in, only their largest bet counts.
+const target = (s, p) => rivals(s, p).length ? s.high : Math.max(0, ...seatsWhere(s, i => i !== p && s.live[i]).map(i => s.bets[i]));
+const toCall = (s, p) => Math.min(s.stacks[p], Math.max(0, target(s, p) - s.bets[p]));
+const mustAct = (s, p) => s.live[p] && s.stacks[p] > 0 && (toCall(s, p) > 0 || (rivals(s, p).length > 0 && s.at[p] < 0));
 function raiseRange(s, p) { // totals for this betting round, or null if no raise is possible
-  const o = 1 - p, max = s.bets[p] + s.stacks[p], top = Math.max(...s.bets);
-  if (s.phase !== 'bet' || !s.stacks[o] || max <= top) return null;
-  return {min: Math.min(max, top + s.minRaise), max};
+  const max = s.bets[p] + s.stacks[p];
+  if (s.phase !== 'bet' || !rivals(s, p).length || max <= s.high) return null;
+  // A short all-in does not let someone who already acted raise again.
+  if (s.at[p] >= 0 && s.high - s.at[p] < s.minRaise) return null;
+  return {min: Math.min(max, s.high + s.minRaise), max};
 }
 function say(s, t) { s.last = t; s.log.push(t); if (s.log.length > 60) s.log.shift(); }
-function pay(s, p, n) { n = Math.min(n, s.stacks[p]); s.stacks[p] -= n; s.bets[p] += n; return n; }
-function closeStreet(s) {
-  const d = s.bets[0] - s.bets[1];
-  if (d) { // chips the other player could not match go back
-    const p = d > 0 ? 0 : 1, n = Math.abs(d);
-    s.bets[p] -= n; s.stacks[p] += n; say(s, n + ' unmatched chips go back to ' + s.names[p]);
-  }
-  s.pot += s.bets[0] + s.bets[1]; s.bets = [0, 0];
-  if (s.street === 3) { s.phase = 'showdown'; return; }
-  s.street++; s.phase = 'deal'; s.runout = !s.stacks[0] || !s.stacks[1];
+function pay(s, p, n) { n = Math.min(n, s.stacks[p]); s.stacks[p] -= n; s.bets[p] += n; s.total[p] += n; return n; }
+function award(s, n, who) { // odd chips go to the first winners after the button
+  const N = s.names.length, order = [...who].sort((a, b) => (a - s.button - 1 + N) % N - (b - s.button - 1 + N) % N);
+  order.forEach((p, i) => { const x = Math.floor(n / who.length) + (i < n % who.length ? 1 : 0); s.stacks[p] += x; s.won[p] += x; });
 }
-function endHand(s) {
-  s.pot = 0; s.bets = [0, 0]; s.phase = 'ready'; s.runout = false; s.button = 1 - s.button;
+function endHand(s, lead = '') {
+  say(s, lead + seatsWhere(s, i => s.won[i]).map(i => s.names[i] + ' wins ' + s.won[i]).join(', '));
+  const zero = v => s.names.map(() => v);
+  s.live = zero(false); s.bets = zero(0); s.total = zero(0); s.at = zero(-1); s.won = zero(0); s.pots = [];
+  s.phase = 'ready'; s.runout = false; s.high = 0;
+  const n = after(s, s.button, i => active(s).includes(i)); if (n >= 0) s.button = n;
+}
+function potsOf(s) { // main pot first, then side pots, each with the players who can win it
+  const pots = []; let prev = 0;
+  for (const l of [...new Set(s.total.filter((_, i) => s.live[i]))].sort((a, b) => a - b)) {
+    pots.push({n: sum(s.total.map(t => Math.min(t, l) - Math.min(t, prev))), who: seatsWhere(s, i => s.live[i] && s.total[i] >= l)}); prev = l;
+  }
+  pots.at(-1).n += potOf(s) - sum(pots.map(x => x.n));
+  return pots;
+}
+function settle(s, best) { // whoever has the best hand also takes every side pot they are in
+  while (s.pots.length) {
+    const {n, who} = s.pots[0], w = who.length === 1 ? who : who.filter(i => best.includes(i));
+    if (!w.length) return;
+    award(s, n, w); s.pots.shift();
+  }
+  endHand(s);
+}
+function showdown(s) { s.street = 3; s.phase = 'showdown'; s.runout = false; s.pots = potsOf(s); settle(s, []); }
+function closeStreet(s) {
+  const top = Math.max(...s.bets), p = s.bets.indexOf(top), n = top - Math.max(0, ...s.bets.filter((_, i) => i !== p));
+  if (n) { // chips nobody could match go back
+    s.bets[p] -= n; s.total[p] -= n; s.stacks[p] += n; say(s, n + ' unmatched chips go back to ' + s.names[p]);
+  }
+  s.bets = s.bets.map(() => 0); s.high = 0;
+  if (s.street === 3) return showdown(s);
+  s.street++; s.phase = 'deal'; s.runout = seatsWhere(s, i => s.live[i] && s.stacks[i] > 0).length < 2;
+}
+function pass(s, from) { // hand the turn on, or close the betting round
+  const n = after(s, from, i => mustAct(s, i));
+  if (n < 0) closeStreet(s); else s.turn = n;
 }
 function step(s, seat, a, now) {
   const need = ph => { if (s.phase !== ph) throw Error('That move isn’t available now.'); };
+  const N = s.names.length;
   switch (a.type) {
     case 'start': {
       need('ready');
-      if (!s.stacks[0] || !s.stacks[1]) throw Error('A player is out of chips and needs a rebuy.');
+      const on = active(s), is = i => on.includes(i);
+      if (on.length < 2) throw Error('You need two players with chips.');
       const t = timer(s, now);
       if (t) {
         if (t.over && !s.extra) throw Error('Time is up.');
         if (!t.started) s.clock = {el: 0, at: now};
         s.cfg.sb = t.sb; s.cfg.bb = t.bb;
       }
-      const b = s.button, o = 1 - b;
-      s.hand++; s.street = 0; s.acted = [false, false]; s.minRaise = s.cfg.bb; s.phase = 'bet'; s.turn = b; s.pot = 0;
-      pay(s, b, s.cfg.sb); pay(s, o, s.cfg.bb);
+      if (!is(s.button)) s.button = after(s, s.button, is);
+      s.live = s.names.map((_, i) => is(i)); s.hand++; s.street = 0; s.phase = 'bet'; s.high = s.minRaise = s.cfg.bb;
+      const sb = on.length === 2 ? s.button : after(s, s.button, is), bb = after(s, sb, is); // with two players the dealer is small blind
+      pay(s, sb, s.cfg.sb); pay(s, bb, s.cfg.bb);
       say(s, 'Hand ' + s.hand + ': blinds ' + s.cfg.sb + '/' + s.cfg.bb + ' are in');
-      if (!s.stacks[b] || (!s.stacks[o] && s.bets[b] >= s.bets[o])) {
-        // The big blind still decides when a short blind is all-in for more than the other's bet.
-        if (!s.stacks[b] && s.stacks[o] && s.bets[o] < s.bets[b]) s.turn = o; else closeStreet(s);
-      }
-      return;
+      return pass(s, bb);
     }
     case 'fold': case 'call': case 'raise': {
       need('bet');
       if (seat !== s.turn) throw Error('It isn’t your turn.');
-      const o = 1 - seat, me = s.names[seat];
+      const me = s.names[seat], n = toCall(s, seat);
       if (a.type === 'fold') {
-        const won = s.pot + s.bets[0] + s.bets[1];
-        s.stacks[o] += won; endHand(s); say(s, me + ' folds. ' + s.names[o] + ' wins ' + won); return;
-      }
-      if (a.type === 'call') {
-        const n = pay(s, seat, toCall(s, seat));
+        if (!n) throw Error('You can check for free.');
+        s.live[seat] = false;
+        const left = seatsWhere(s, i => s.live[i]);
+        if (left.length === 1) { award(s, potOf(s), left); return endHand(s, me + ' folds. '); }
+        say(s, me + ' folds');
+      } else if (a.type === 'call') {
+        pay(s, seat, n); s.at[seat] = s.high;
         say(s, me + (n ? ' calls ' + n : ' checks') + (n && !s.stacks[seat] ? ' and is all-in' : ''));
       } else {
         const r = raiseRange(s, seat);
         if (!r) throw Error('You can’t raise here.');
-        const to = whole(a.to, r.min, r.max), top = Math.max(...s.bets);
-        s.minRaise = Math.max(s.minRaise, to - top);
+        const to = whole(a.to, r.min, r.max), top = s.high;
+        s.minRaise = Math.max(s.minRaise, to - top); s.high = s.at[seat] = to;
         pay(s, seat, to - s.bets[seat]);
         say(s, me + (top ? ' raises to ' : ' bets ') + to + (s.stacks[seat] ? '' : ' and is all-in'));
       }
-      s.acted[seat] = true;
-      if (s.stacks[o] && (s.bets[o] < s.bets[seat] || (!s.acted[o] && s.stacks[seat]))) s.turn = o;
-      else closeStreet(s);
-      return;
+      return pass(s, seat);
     }
     case 'dealt':
       need('deal');
-      if (s.runout) { s.street = 3; s.phase = 'showdown'; return; }
-      s.phase = 'bet'; s.turn = 1 - s.button; s.acted = [false, false]; s.minRaise = s.cfg.bb;
-      return;
-    case 'win': {
+      if (s.runout) return showdown(s);
+      s.phase = 'bet'; s.at = s.at.map(() => -1); s.minRaise = s.cfg.bb;
+      return pass(s, s.button);
+    case 'win': { // one winner, or several for a split pot
       need('showdown');
-      const w = whole(a.who, 0, 1), won = s.pot;
-      s.stacks[w] += won; endHand(s); say(s, s.names[w] + ' wins ' + won); return;
-    }
-    case 'split': {
-      need('showdown');
-      const pot = s.pot, half = Math.floor(pot / 2), first = 1 - s.button; // odd chip: first player after the button
-      s.stacks[first] += pot - half; s.stacks[1 - first] += half; endHand(s); say(s, 'Split pot of ' + pot); return;
+      const w = Array.isArray(a.who) ? [...new Set(a.who)] : [];
+      if (!w.length || w.some(i => !s.pots[0].who.includes(i))) throw Error('Pick who won this pot.');
+      return settle(s, w);
     }
     case 'rebuy': {
       need('ready');
-      const p = whole(a.who, 0, 1);
-      s.stacks[p] += s.cfg.stack; s.buyins[p] += s.cfg.stack; say(s, s.names[p] + ' adds ' + s.cfg.stack + ' chips'); return;
+      const p = whole(a.who, 0, N - 1);
+      s.stacks[p] += s.cfg.stack; s.buyins[p] += s.cfg.stack; return say(s, s.names[p] + ' adds ' + s.cfg.stack + ' chips');
+    }
+    case 'sit': {
+      need('ready');
+      const p = whole(a.who, 0, N - 1);
+      s.out[p] = !s.out[p]; return say(s, s.names[p] + (s.out[p] ? ' sits out' : ' is back in'));
     }
     case 'extra':
-      need('ready'); s.extra = true; say(s, 'Playing past the time limit'); return;
+      need('ready'); s.extra = true; return say(s, 'Playing past the time limit');
     case 'blinds':
       need('ready');
       if (s.cfg.levels) throw Error('The timer sets the blinds in this game.');
-      s.cfg = checkCfg({stack: s.cfg.stack, sb: a.sb, bb: a.bb}); say(s, 'Blinds are now ' + s.cfg.sb + '/' + s.cfg.bb); return;
+      s.cfg = checkCfg({stack: s.cfg.stack, sb: a.sb, bb: a.bb}); return say(s, 'Blinds are now ' + s.cfg.sb + '/' + s.cfg.bb);
     case 'new': {
-      const f = newGame(s.names, s.cfg).s; f.rev = s.rev; Object.assign(s, f); say(s, 'New game'); return;
+      const f = newGame(s.names, s.cfg).s; f.rev = s.rev; Object.assign(s, f); return say(s, 'New game');
     }
     default: throw Error('Unknown move.');
   }
@@ -249,7 +317,8 @@ function apply(g, seat, a, now = Date.now()) {
   }
   if (a.type === 'undo') {
     if (!g.hist.length) throw Error('Nothing to undo.');
-    const s = structuredClone(g.hist.at(-1)); s.rev = g.s.rev + 1; s.names = g.s.names; if (g.s.clock && !(s.hand && !g.s.hand)) s.clock = g.s.clock; s.last = 'Last move undone';
+    const s = structuredClone(g.hist.at(-1)); s.rev = g.s.rev + 1; s.names = g.s.names; s.last = 'Last move undone';
+    if (!(s.hand && !g.s.hand)) s.clock = g.s.clock; // undoing "new game" also brings its clock back
     return {s, hist: g.hist.slice(0, -1)};
   }
   const s = structuredClone(g.s); step(s, seat, a, now); s.rev++;
@@ -263,44 +332,60 @@ function apply(g, seat, a, now = Date.now()) {
 const $ = q => document.querySelector(q), app = $('#app'), menu = $('#menu');
 const esc = v => String(v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
 const fmt = n => Number(n).toLocaleString('en-US');
-const KEY = 'table-chips', PREFIX = 'table-chips-v1-', ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const KEY = 'table-chips', PREFIX = 'table-chips-v2-', GAME = '-game2', ALPHA = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const load = k => { try { return JSON.parse(localStorage.getItem(KEY + k)); } catch { return null; } };
 const save = (k, v) => { try { v == null ? localStorage.removeItem(KEY + k) : localStorage.setItem(KEY + k, JSON.stringify(v)); } catch {} };
 const random = n => Array.from(crypto.getRandomValues(new Uint8Array(n)), b => ALPHA[b % ALPHA.length]).join('');
 
-let mode = null;      // 'local' | 'host' | 'guest'
-let game = null;      // full game for local and host; {s, canUndo} for guest
-let code = '', live = false, joined = false, error = '', bet = 0, betRev = -1, buzzed = -1, armed = false;
-let peer = null, conn = null, heard = 0, retry = 0, guestToken = null;
+let mode = null;      // 'local' | 'host' | 'guest' | 'timer'
+let game = null;      // full game, or {s, canUndo, wait} on a guest's phone
+let seats = [];       // host only, one per player: {token, conn, heard}
+let me = 0, online = []; // this phone's seat, and which players have a connected phone
+let code = '', live = false, joined = false, error = '', bet = 0, betRev = -1, picked = [], buzzed = -1, armed = false;
+let peer = null, conn = null, heard = 0, retry = 0;
 const token = load('-token') || random(20); save('-token', token);
-const mySeat = () => mode === 'guest' ? 1 : 0;
-// Without a connected friend, this phone can move for both seats.
-const canAct = seat => mode === 'local' || seat === mySeat() || (mode === 'host' && !live);
+const linked = i => mode === 'host' ? i === 0 || !!seats[i]?.conn : mode === 'guest' ? !!online[i] : true;
+// The phone that made the table also moves for players without a connected phone.
+const canAct = seat => mode === 'local' || seat === me || (mode === 'host' && !linked(seat));
 
 /* ---------- saving ---------- */
 function persist() {
-  if (mode === 'guest') save('', {mode, code, name: myName});
-  else if (mode) save('', {mode, code, game, joined, guestToken});
+  if (mode === 'guest') save(GAME, {mode, code, name: myName});
+  else if (mode) save(GAME, {mode, code, game, joined, tokens: seats.map(x => x.token)});
 }
 let myName = '', skew = 0; // skew: how far the table owner's clock is ahead of this phone
 const now = () => Date.now() + (mode === 'guest' ? skew : 0);
 
 /* ---------- connection ---------- */
-const send = m => { try { if (conn?.open) conn.send(m); } catch {} };
-const share = () => send({t: 'state', now: Date.now(), s: game.s, canUndo: !!game.hist.length});
+const post = (c, m) => { try { if (c?.open) c.send(m); } catch {} };
+const send = m => post(conn, m); // guest to host
+function share() {
+  const on = seats.map((_, i) => linked(i));
+  seats.forEach((x, i) => post(x.conn, {t: 'state', now: Date.now(), s: game.s, canUndo: !!game.hist.length, you: i, online: on, wait: !joined}));
+}
 function stopNet() {
-  clearTimeout(retry); retry = 0; live = false; const p = peer; peer = conn = null; try { p?.destroy(); } catch {}
+  clearTimeout(retry); retry = 0; live = false; for (const x of seats) x.conn = null;
+  const p = peer; peer = conn = null; try { p?.destroy(); } catch {}
 }
 function later(fn) { clearTimeout(retry); retry = setTimeout(fn, 2500); }
-function dropped(c) { if (c !== conn) return; conn = null; live = false; try { c.close(); } catch {} render(); if (mode === 'guest') later(connect); }
+function dropped(c) { // guest lost the host
+  if (c !== conn) return; conn = null; live = false; try { c.close(); } catch {} render(); later(connect);
+}
+function lost(c) { // host lost a guest
+  const x = seats.find(x => x.conn === c); if (!x) return;
+  x.conn = null; try { c.close(); } catch {} share(); render();
+}
 function watch(p, again) {
   p.on('disconnected', () => setTimeout(() => { if (p === peer && !p.destroyed && p.disconnected) try { p.reconnect(); } catch {} }, 1500));
   p.on('error', e => {
     if (p !== peer) return;
-    if (e.type === 'peer-unavailable') { error = 'Can’t find that table yet. Check the code and that your friend’s page is open.'; render(); later(again); }
-    else if (!live) { if (e.type === 'browser-incompatible') error = 'This browser can’t connect to another phone.'; else later(again); render(); }
+    if (e.type === 'browser-incompatible') error = 'This browser can’t connect to another phone.';
+    else if (mode === 'guest' && e.type === 'peer-unavailable') { error = 'Can’t find that table yet. Check the code and that the table’s phone is open.'; later(again); }
+    else if (mode === 'guest' ? !live : !p.open && !seats.some(x => x.conn)) later(again);
+    render();
   });
 }
+const HOST_ONLY = ['new', 'extra', 'blinds'];
 function openTable() { // host
   stopNet();
   if (!window.Peer) { error = 'Couldn’t load the connection service. Check your internet, then reload.'; return render(); }
@@ -310,18 +395,24 @@ function openTable() { // host
   p.on('connection', c => c.on('data', m => {
     if (p !== peer || !m || typeof m !== 'object') return;
     if (m.t === 'hello') {
-      const tk = String(m.token).slice(0, 40);
-      if (live && conn !== c && tk !== guestToken) { c.send({t: 'full'}); return; }
-      const old = conn; conn = c; if (old && old !== c) try { old.close(); } catch {}
-      guestToken = tk; live = joined = true; heard = Date.now(); error = '';
-      game.s = {...game.s, names: [game.s.names[0], cleanName(m.name, 'Friend')]};
-      c.on('close', () => dropped(c)); c.on('error', () => dropped(c));
+      const tk = String(m.token).slice(0, 40); let i = seats.findIndex(x => x.token === tk);
+      if (i < 0) {
+        try { game = addSeat(game, cleanName(m.name, 'Friend')); } catch { post(c, {t: 'full'}); return; }
+        i = seats.push({token: tk, conn: null, heard: 0}) - 1;
+      }
+      const x = seats[i], old = x.conn; x.conn = c; x.heard = Date.now(); if (old && old !== c) try { old.close(); } catch {}
+      c.on('close', () => lost(c)); c.on('error', () => lost(c));
       persist(); share(); render(); return;
     }
-    if (c !== conn) return;
-    heard = Date.now();
+    const i = seats.findIndex(x => x.conn === c); if (i < 0) return;
+    seats[i].heard = Date.now();
+    if (m.t === 'ping') post(c, {t: 'ping'});
     if (m.t === 'act' && m.a && typeof m.a === 'object') {
-      if (m.rev === game.s.rev) try { commit(apply(game, 1, m.a)); return; } catch (e) { send({t: 'no', why: e.message}); }
+      if (m.rev === game.s.rev && joined) try {
+        if (HOST_ONLY.includes(m.a.type)) throw Error('Only the phone that made the table can do that.');
+        if (['rebuy', 'sit'].includes(m.a.type) && m.a.who !== i) throw Error('You can only do that for yourself.');
+        commit(apply(game, i, m.a)); return;
+      } catch (e) { post(c, {t: 'no', why: e.message}); }
       share();
     }
   }));
@@ -340,20 +431,22 @@ function connect() { // guest
     c.on('data', m => {
       if (c !== conn || !m) return;
       heard = Date.now();
-      if (m.t === 'full') { clearTimeout(slow); leave(); error = 'That table already has two players.'; render(); }
+      if (m.t === 'full' || m.t === 'gone') { clearTimeout(slow); leave(); error = m.t === 'full' ? 'That table is full.' : 'You were removed from the table.'; render(); return; }
       if (m.t === 'no') { error = String(m.why); render(); }
-      if (m.t === 'state') { clearTimeout(slow); if (!live || m.s.rev !== game?.s.rev) error = ''; live = true; skew = (Number(m.now) || Date.now()) - Date.now(); game = {s: m.s, canUndo: m.canUndo, hist: []}; persist(); render(); }
+      if (m.t === 'state') { clearTimeout(slow); if (!live || m.s.rev !== game?.s.rev) error = ''; live = true; skew = (Number(m.now) || Date.now()) - Date.now(); me = Number(m.you); online = Array.isArray(m.online) ? m.online : []; game = {s: m.s, canUndo: m.canUndo, wait: m.wait, hist: []}; persist(); render(); }
     });
   });
 }
 setInterval(() => {
-  if (!live) return;
+  if (mode === 'host') for (const x of seats) if (x.conn && Date.now() - x.heard > 12000) lost(x.conn);
+  if (mode !== 'guest' || !live) return;
   send({t: 'ping'});
   if (Date.now() - heard > 12000) dropped(conn);
 }, 3000);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   stayAwake();
+  for (const x of seats) x.heard = Math.max(x.heard || 0, Date.now() - 7000);
   if (live) { heard = Math.max(heard, Date.now() - 7000); send({t: 'ping'}); }
 });
 let lock = null;
@@ -364,11 +457,11 @@ function commit(g) { game = g; error = ''; persist(); if (mode === 'host') share
 function move(a) {
   armed = false;
   if (mode === 'guest') { if (live) send({t: 'act', a, rev: game.s.rev}); return; }
-  const seat = ['fold', 'call', 'raise'].includes(a.type) ? game.s.turn : 0;
+  const seat = ['fold', 'call', 'raise'].includes(a.type) ? game.s.turn : me;
   if (!canAct(seat)) return;
   try { commit(apply(game, seat, a)); } catch (e) { error = e.message; render(); }
 }
-function leave() { stopNet(); save('', null); mode = game = null; code = ''; joined = false; error = ''; guestToken = null; if (menu.open) menu.close(); history.replaceState(null, '', location.pathname + location.search); screen = ''; }
+function leave() { stopNet(); save(GAME, null); seats = []; online = []; me = 0; mode = game = null; code = ''; joined = false; error = ''; if (menu.open) menu.close(); history.replaceState(null, '', location.pathname + location.search); screen = ''; }
 
 /* ---------- drawing ---------- */
 function piles(n, cap = 8) {
@@ -382,7 +475,7 @@ function piles(n, cap = 8) {
 const hero = `<div class="hero" aria-hidden="true">${[[1000, 4], [500, 7], [100, 5], [25, 8], [5, 3]].map(([v, k]) => `<span class="pile c${v}">${'<i></i>'.repeat(k)}</span>`).join('')}</div>`;
 let screen = '';
 function render() {
-  const want = !mode ? 'home' : mode === 'host' && !joined ? 'lobby' : mode === 'guest' && !game ? 'joining' : mode === 'timer' ? 'timer' : 'table';
+  const want = !mode ? 'home' : (mode === 'host' || mode === 'local') && !joined ? 'lobby' : mode === 'guest' && (!game || game.wait) ? 'joining' : mode === 'timer' ? 'timer' : 'table';
   if (want === 'home') { if (screen !== 'home') home(); $('#err').textContent = error; }
   else if (want === 'lobby') lobby(); else if (want === 'joining') joining(); else if (want === 'timer') timerPage(); else table();
   screen = want; mark = clockMark();
@@ -429,54 +522,82 @@ function home() {
   const h = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6), n = esc(load('-name') || '');
   const join = `<form id="join" class="page" style="padding:0;flex:none;gap:12px"><label>Table code<input id="code" value="${h}" maxlength="6" autocapitalize="characters" autocomplete="off" required></label><button class="${h ? 'go' : ''}">Join table</button></form>`;
   const make = `<label>Chips each<input id="stack" type="number" inputmode="numeric" min="2" value="${esc(setup.stack)}"></label><label class="check"><input id="timed" type="checkbox" ${setup.timed ? 'checked' : ''}>Raise the blinds on a timer</label><div id="blinds" class="levels"></div>
-    <button class="${h ? '' : 'go'}" data-a="create">Create table for two phones</button><button data-a="local">Play on this phone only</button><button id="timerOnly" data-a="timer">Timer only, any number of players</button>`;
-  app.innerHTML = `<div class="page">${hero}<h1>Table chips</h1><p>You bring the cards. This keeps the chips, bets and pot for two players.</p>
+    <button class="${h ? '' : 'go'}" data-a="create">Create table, everyone on their own phone</button><button data-a="local">Play on this phone only</button><button id="timerOnly" data-a="timer">Timer only, any number of players</button>`;
+  app.innerHTML = `<div class="page">${hero}<h1>Table chips</h1><p>You bring the cards. This keeps the chips, bets and pot for 2 to 22 players.</p>
     <label>Your name<input id="name" value="${n}" maxlength="16" autocomplete="nickname"></label><p id="err" class="err" role="alert"></p>
     ${h ? join + '<hr>' + make : make + '<hr>' + join}</div>`;
   blindsForm();
 }
 const link = () => location.href.split('#')[0] + '#' + code;
 function lobby() {
-  app.innerHTML = `<div class="page">${hero}<h1>Your table is open</h1><p>Send your friend the link, or have them enter this code.</p><div class="num code">${esc(code)}</div>
-    <p id="err" class="err" role="alert">${esc(error)}</p><button class="go" data-a="copy">Share link</button>
-    <p>${peer?.open ? 'Waiting for your friend to join. Keep this page open.' : 'Connecting…'}</p>
-    <button data-a="solo">Start on this phone only</button><button class="plain" data-a="leave">Close table</button></div>`;
+  const typed = $('#newName')?.value || '', focus = document.activeElement?.id === 'newName', n = game.s.names.length;
+  app.innerHTML = `<div class="page">${mode === 'host' ? `<h1>Your table is open</h1><p>Send your friends the link, or have them enter this code. Keep this page open.</p><div class="num code">${esc(code)}</div>
+    <button class="go" data-a="copy">Share link</button>` : '<h1>Who’s playing?</h1><p>Add everyone in the order they sit, clockwise.</p>'}
+    <p id="err" class="err" role="alert">${esc(error)}</p>
+    <ul class="list" aria-label="Players">${game.s.names.map((x, i) => `<li><span>${esc(x)} <small>${i === 0 ? '' : mode === 'host' ? (linked(i) ? 'connected' : 'no phone') : ''}</small></span>${i ? `<button data-a="kick" data-v="${i}" aria-label="Remove ${esc(x)}">Remove</button>` : ''}</li>`).join('')}</ul>
+    <form id="addForm" class="add"><label>${mode === 'host' ? 'Add someone without a phone' : 'Player name'}<input id="newName" maxlength="16" autocomplete="off"></label><button>Add</button></form>
+    <button class="${mode === 'local' || n > 1 ? 'go' : ''}" data-a="begin" ${n < 2 ? 'disabled' : ''}>${n < 2 ? 'Waiting for more players' : 'Start with ' + n + ' players'}</button>
+    <button class="plain" data-a="leave">Close table</button></div>`;
+  $('#newName').value = typed; if (focus) $('#newName').focus();
 }
 function joining() {
-  app.innerHTML = `<div class="page">${hero}<h1>Joining table</h1><div class="num code">${esc(code)}</div><p class="err" role="alert">${esc(error)}</p><p>Connecting to your friend’s phone…</p><button class="plain" data-a="leave">Cancel</button></div>`;
+  const list = game?.s.names;
+  app.innerHTML = `<div class="page">${hero}<h1>${list ? 'You’re in' : 'Joining table'}</h1><div class="num code">${esc(code)}</div><p class="err" role="alert">${esc(error)}</p>
+    <p>${list ? 'Waiting for ' + esc(list[0]) + ' to start.' : 'Connecting to the table…'}</p>${list ? `<ul class="list">${list.map((x, i) => `<li><span>${esc(x)}${i === me ? ' <small>you</small>' : ''}</span></li>`).join('')}</ul>` : ''}<button class="plain" data-a="leave">${list ? 'Leave table' : 'Cancel'}</button></div>`;
 }
 const STREET = ['Before the flop', 'Flop', 'Turn', 'River'];
 function seatRow(s, p) {
   return `<section class="seat ${s.phase === 'bet' && s.turn === p ? 'on' : ''}"><div><div class="who"><b>${esc(s.names[p])}</b>${s.button === p ? '<span class="d" title="Dealer" aria-label="Dealer">D</span>' : ''}</div><div class="num">${fmt(s.stacks[p])}</div></div>${piles(s.stacks[p], 6)}</section>`;
 }
-const betLine = (s, p) => `<div class="bet">${s.bets[p] ? esc(s.names[p]) + ' has bet ' + fmt(s.bets[p]) : ''}</div>`;
+function status(s, p) {
+  if (s.phase !== 'ready' && s.live[p]) return !s.stacks[p] ? 'All-in' + (s.bets[p] ? ' · ' + fmt(s.bets[p]) : '') : s.bets[p] ? 'Bet ' + fmt(s.bets[p]) : '';
+  if (s.out[p]) return 'Sitting out';
+  if (!s.stacks[p]) return 'Out of chips';
+  return s.phase === 'ready' ? '' : s.total[p] ? 'Folded' : 'Next hand';
+}
+function player(s, p) {
+  const quiet = s.phase === 'ready' ? s.out[p] || !s.stacks[p] : !s.live[p];
+  return `<div class="pl ${s.phase === 'bet' && s.turn === p ? 'on' : ''} ${quiet ? 'no' : ''}"><div class="who"><b>${esc(s.names[p])}</b>${s.button === p ? '<span class="d" title="Dealer" aria-label="Dealer">D</span>' : ''}</div><div class="num">${fmt(s.stacks[p])}</div><small>${status(s, p)}${linked(p) || mode === 'local' ? '' : ' (no phone)'}</small></div>`;
+}
 function table() {
-  const s = game.s, me = mySeat(), op = 1 - me, total = s.pot + s.bets[0] + s.bets[1], t = timer(s, now()), up = t && (t.sb !== s.cfg.sb || t.bb !== s.cfg.bb), bl = up ? t : s.cfg;
-  if (betRev !== s.rev) { bet = 0; betRev = s.rev; }
-  const net = mode === 'local' || live ? '' : mode === 'guest' ? '<div class="net" role="status">Connection lost. Reconnecting…</div>'
-    : `<div class="net" role="status">${esc(s.names[1])} isn’t connected. You can move for both players. <button class="plain" data-a="copy">Share link</button></div>`;
+  const s = game.s, N = s.names.length, solo = mode === 'local', total = potOf(s), t = timer(s, now()), up = t && (t.sb !== s.cfg.sb || t.bb !== s.cfg.bb), bl = up ? t : s.cfg;
+  if (betRev !== s.rev) { bet = 0; picked = []; betRev = s.rev; }
+  const net = mode === 'guest' && !live ? '<div class="net" role="status">Connection lost. Reconnecting…</div>' : '';
+  const rest = solo ? s.names.map((_, i) => i) : s.names.slice(1).map((_, i) => (me + 1 + i) % N);
   app.innerHTML = `<div class="bar"><span>${t?.over && !s.extra ? 'Last hand' : (up && s.phase !== 'ready' ? 'Next hand ' : 'Blinds ') + fmt(bl.sb) + '/' + fmt(bl.bb)}${t ? ` · <b id="clock">${clockText(t)}</b>` : ''}</span><button data-a="undo" ${(mode === 'guest' ? game.canUndo && live : game.hist.length) ? '' : 'disabled'}>Undo</button><button data-a="menu">Menu</button></div>${net}
-    ${seatRow(s, op)}<div class="mid">${betLine(s, op)}<div class="pot">${piles(total)}<div class="num">${fmt(total)}</div><p>Pot${s.phase === 'ready' ? '' : ' · ' + STREET[s.phase === 'deal' ? s.street - 1 : s.street]}</p></div>${betLine(s, me)}<p class="note" role="status">${esc(error || s.last)}</p></div>
-    ${seatRow(s, me)}<div class="ctl" id="ctl">${controls(s)}</div>`;
-  if (s.phase === 'bet' && mode !== 'local' && s.turn === me && buzzed !== s.rev) { buzzed = s.rev; try { navigator.vibrate?.(80); } catch {} }
+    <div class="others" style="--cols:${rest.length < 3 ? rest.length : rest.length === 4 ? 2 : 3}">${rest.map(p => player(s, p)).join('')}</div>
+    <div class="mid"><div class="pot">${piles(total)}<div class="num">${fmt(total)}</div><p>Pot${s.phase === 'ready' ? '' : ' · ' + STREET[s.phase === 'deal' ? s.street - 1 : s.street]}</p></div>${solo ? '' : `<div class="bet">${s.phase === 'ready' ? '' : 'You: ' + (status(s, me) || 'no bet yet')}</div>`}<p class="note" role="status">${esc(error || s.last)}</p></div>
+    ${solo ? '' : seatRow(s, me)}<div class="ctl" id="ctl">${controls(s)}</div>`;
+  if (s.phase === 'bet' && !solo && s.turn === me && buzzed !== s.rev) { buzzed = s.rev; try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(80); } catch {} }
 }
 function controls(s) {
-  const off = mode === 'guest' && !live ? 'disabled' : '', [a, b] = s.names.map(esc);
+  const off = mode === 'guest' && !live ? 'disabled' : '', boss = mode !== 'guest', name = i => esc(s.names[i]);
   if (s.phase === 'ready') {
-    const out = s.stacks.findIndex(x => !x);
-    if (out >= 0) return `<p>${esc(s.names[out])} is out of chips.</p><button class="go" data-a="rebuy" data-v="${out}" ${off}>Rebuy ${fmt(s.cfg.stack)} for ${esc(s.names[out])}</button><button data-a="new" ${off}>Start a new game</button>`;
-    const t = timer(s, now()), bl = t || s.cfg, [x, y] = s.stacks;
-    if (t?.over && !s.extra) return `<p>Time’s up. ${x === y ? 'It’s a tie at ' + fmt(x) + ' chips.' : esc(s.names[x > y ? 0 : 1]) + ' wins with ' + fmt(Math.max(x, y)) + ' chips.'}</p><button class="go" data-a="new" ${off}>Start a new game</button><button data-a="extra" ${off}>Keep playing</button>`;
-    return `<p>${esc(s.names[s.button])} deals. Shuffle and give each player two cards.</p><button class="go" data-a="start" ${off}>Cards dealt, post ${fmt(bl.sb)}/${fmt(bl.bb)}</button>`;
+    const t = timer(s, now()), bl = t || s.cfg, on = active(s);
+    const fresh = boss ? '<button class="go" data-a="new">Start a new game</button>' : `<p>${name(0)} can start a new game.</p>`;
+    if (t?.over && !s.extra) {
+      const top = Math.max(...s.stacks), w = s.names.map((_, i) => i).filter(i => s.stacks[i] === top);
+      return `<p>Time’s up. ${w.length > 1 ? 'Tie between ' + w.map(name).join(' and ') + ' at ' : name(w[0]) + ' wins with '}${fmt(top)} chips.</p>${fresh}${boss ? '<button data-a="extra">Keep playing</button>' : ''}`;
+    }
+    const broke = s.names.map((_, i) => i).filter(i => !s.stacks[i] && !s.out[i] && (boss || i === me));
+    const buy = broke.map(i => `<button data-a="rebuy" data-v="${i}" ${off}>Rebuy ${fmt(s.cfg.stack)} for ${name(i)}</button>`).join('');
+    if (on.length < 2) return `<p>${on.length ? name(on[0]) + ' is the only player with chips.' : 'Nobody is in the next hand.'}</p>${buy}${fresh}`;
+    const d = on.includes(s.button) ? s.button : after(s, s.button, i => on.includes(i));
+    return `<p>${name(d)} deals. Shuffle and give ${on.length} players two cards each.</p>${buy}<button class="go" data-a="start" ${off}>Cards dealt, post ${fmt(bl.sb)}/${fmt(bl.bb)}</button>`;
   }
   if (s.phase === 'deal') {
     const left = ['', 'all five board cards', 'the turn and river', 'the river'][s.street], one = ['', 'the flop (three cards)', 'the turn (one card)', 'the river (one card)'][s.street];
     return `<p>${s.runout ? 'No more betting. Deal ' + left : 'Deal ' + one}.</p><button class="go" data-a="dealt" ${off}>Done dealing</button>`;
   }
-  if (s.phase === 'showdown') return `<p>Show your cards. Who won?</p><div class="row"><button class="go" data-a="win" data-v="0" ${off}>${a}</button><button data-a="split" ${off}>Split pot</button><button class="go" data-a="win" data-v="1" ${off}>${b}</button></div>`;
-  if (!canAct(s.turn)) return `<p>Waiting for ${esc(s.names[s.turn])}</p>`;
-  const p = s.turn, need = toCall(s, p), r = raiseRange(s, p), word = Math.max(...s.bets) ? 'Raise to' : 'Bet';
-  let h = `<p>${mode === 'local' || p !== mySeat() ? esc(s.names[p]) + '’s turn' : 'Your turn'}</p>`;
+  if (s.phase === 'showdown') {
+    const {n, who} = s.pots[0], many = s.pots.length > 1 || sum(s.won);
+    return `<p>${many ? (sum(s.won) ? 'Side pot of ' : 'Main pot of ') + fmt(n) + '. Best hand among these players?' : 'Show your cards. Who won?'} Tap more than one to split.</p>
+      <div class="pick">${who.map(i => `<button data-a="pick" data-v="${i}" aria-pressed="${picked.includes(i)}">${name(i)}</button>`).join('')}</div>
+      <button class="go" data-a="win" ${picked.length ? off : 'disabled'}>${picked.length > 1 ? 'Split between ' + picked.length : picked.length ? name(picked[0]) + ' wins' : 'Pick the winner'}</button>`;
+  }
+  if (!canAct(s.turn)) return `<p>Waiting for ${name(s.turn)}</p>`;
+  const p = s.turn, need = toCall(s, p), r = raiseRange(s, p), word = s.high ? 'Raise to' : 'Bet';
+  let h = `<p>${mode === 'local' ? name(p) + '’s turn' : p === me ? 'Your turn' : name(p) + '’s turn. Move for them.'}</p>`;
   if (r) {
     bet = Math.min(r.max, Math.max(r.min, bet));
     const coins = s.cfg.sb % 5 || s.cfg.bb % 5 ? [1, 5, 25, 100, 500] : [5, 25, 100, 500];
@@ -488,22 +609,23 @@ function controls(s) {
 }
 function openMenu() {
   const s = game.s, free = s.phase === 'ready', t = timer(s, now());
-  const net = p => { const d = s.stacks[p] + s.bets[p] - s.buyins[p]; return `${esc(s.names[p])}: ${d > 0 ? 'up ' + fmt(d) : d < 0 ? 'down ' + fmt(-d) : 'even'}`; };
+  const boss = mode !== 'guest', net = p => { const d = s.stacks[p] + s.total[p] - s.buyins[p]; return d > 0 ? 'up ' + fmt(d) : d < 0 ? 'down ' + fmt(-d) : 'even'; };
   menu.innerHTML = `<h2>Table menu</h2>
-    <section><p>${free ? net(0) + '<br>' + net(1) : 'Rebuys open up between hands.'}</p>
-    ${free ? `<div class="two">${[0, 1].map(p => `<button data-a="rebuy" data-v="${p}">Add ${fmt(s.cfg.stack)} to ${esc(s.names[p])}</button>`).join('')}</div>
-    ${t ? '' : `<div class="two"><label>Small blind<input id="msb" type="number" inputmode="numeric" value="${esc(s.cfg.sb)}"></label><label>Big blind<input id="mbb" type="number" inputmode="numeric" value="${esc(s.cfg.bb)}"></label></div><button data-a="blinds">Change blinds</button>`}` : ''}</section>${t ? `<section><b>Blind timer</b>${clockButtons(t)}</section>` : ''}
+    <section><b>Players</b><ul class="list">${s.names.map((x, p) => `<li><span>${esc(x)} <small>${net(p)}${s.out[p] ? ', sitting out' : ''}</small></span>${free && (boss || p === me) ? `<button data-a="rebuy" data-v="${p}">Add ${fmt(s.cfg.stack)}</button><button data-a="sit" data-v="${p}">${s.out[p] ? 'Return' : 'Sit out'}</button>` : ''}</li>`).join('')}</ul>
+    ${free ? '' : '<p>You can add chips or sit out between hands.</p>'}
+    ${boss ? '<form id="addForm" class="add"><label>Add a player without a phone<input id="newName" maxlength="16" autocomplete="off"></label><button>Add</button></form>' : ''}
+    ${free && boss && !t ? `<div class="two"><label>Small blind<input id="msb" type="number" inputmode="numeric" value="${esc(s.cfg.sb)}"></label><label>Big blind<input id="mbb" type="number" inputmode="numeric" value="${esc(s.cfg.bb)}"></label></div><button data-a="blinds">Change blinds</button>` : ''}</section>${t ? `<section><b>Blind timer</b>${clockButtons(t)}</section>` : ''}
     <section><b>Recent moves</b><ol>${s.log.slice().reverse().map(x => `<li>${esc(x)}</li>`).join('') || '<li>No moves yet</li>'}</ol></section>
-    <section>${mode === 'local' ? '' : `<button data-a="copy">Share link (code ${esc(code)})</button>`}<div class="two"><button data-a="new">New game</button><button data-a="leave">Leave table</button></div><button class="go" style="background:var(--go)" data-a="close">Back to table</button></section>`;
+    <section>${mode === 'local' ? '' : `<button data-a="copy">Share link (code ${esc(code)})</button>`}<div class="two">${boss ? '<button data-a="new">New game</button>' : ''}<button data-a="leave">Leave table</button></div><button class="go" style="background:var(--go)" data-a="close">Back to table</button></section>`;
   if (!menu.open) menu.showModal();
 }
 
 /* ---------- taps ---------- */
 function begin(kind) {
   myName = $('#name').value.trim(); save('-name', myName);
-  try { game = newGame([myName || 'Player 1', kind === 'local' ? 'Player 2' : 'Friend'], {stack: setup.stack, sb: setup.sb, bb: setup.bb, levels: setup.timed ? setup.levels : null}); }
+  try { game = newGame([myName || 'Player 1'], {stack: setup.stack, sb: setup.sb, bb: setup.bb, levels: setup.timed ? setup.levels : null}); }
   catch (e) { error = e.message; return render(); }
-  save('-setup', setup); mode = kind; error = ''; joined = kind !== 'host';
+  save('-setup', setup); mode = kind; error = ''; joined = kind === 'timer'; me = 0; seats = kind === 'host' ? [{token: null, conn: null}] : [];
   if (kind === 'host') { code = random(6); openTable(); }
   persist(); stayAwake(); render(); scrollTo(0, 0);
 }
@@ -518,7 +640,14 @@ document.addEventListener('click', async e => {
   if (a === 'addLevel') { const l = setup.levels.at(-1); setup.levels.push({min: l.min, sb: l.sb * 2, bb: l.bb * 2}); return blindsForm(); }
   if (a === 'dropLevel') { setup.levels.splice(v, 1); return blindsForm(); }
   if (a === 'clock') { move({type: a, op: b.dataset.op}); if (inMenu) menu.close(); return; }
-  if (a === 'solo') { stopNet(); mode = 'local'; joined = true; game.s.names[1] = 'Player 2'; error = ''; persist(); return render(); }
+  if (a === 'begin') { if (s.names.length > 1) { joined = true; error = ''; persist(); if (mode === 'host') share(); render(); scrollTo(0, 0); } return; }
+  if (a === 'kick') { // only before the first hand
+    if (joined) return;
+    const c = seats[v]?.conn; if (c) { post(c, {t: 'gone'}); seats[v].conn = null; setTimeout(() => c.close(), 500); }
+    seats.splice(v, 1); const rev = s.rev + 1; game = newGame(s.names.filter((_, i) => i !== v), s.cfg); game.s.rev = rev; return commit(game);
+  }
+  if (a === 'pick') { picked = picked.includes(v) ? picked.filter(i => i !== v) : [...picked, v]; $('#ctl').innerHTML = controls(s); return; }
+  if (a === 'win') return move({type: a, who: picked});
   if (a === 'leave') { const go = () => { leave(); render(); }; return mode === 'guest' && !game ? go() : sure(b, 'Tap again to leave', go); }
   if (a === 'menu') { armed = false; return openMenu(); }
   if (a === 'close') return menu.close();
@@ -532,8 +661,8 @@ document.addEventListener('click', async e => {
   if (a === 'min') return setBet(0);
   if (a === 'max') return setBet(Infinity);
   if (a === 'half' || a === 'full') { // a pot-size raise counts the call first
-    const call = toCall(s, s.turn), pot = s.pot + s.bets[0] + s.bets[1] + call;
-    return setBet(Math.max(...s.bets) + pot * (a === 'half' ? .5 : 1));
+    const pot = potOf(s) + toCall(s, s.turn);
+    return setBet(s.high + pot * (a === 'half' ? .5 : 1));
   }
   if (a === 'new') return sure(b, 'Tap again to reset chips', () => { move({type: 'new'}); if (inMenu) menu.close(); });
   if (a === 'blinds') { move({type: a, sb: Number($('#msb').value), bb: Number($('#mbb').value)}); return menu.close(); }
@@ -542,6 +671,12 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('submit', e => {
   e.preventDefault();
+  if (e.target.id === 'addForm') {
+    const n = $('#newName').value.trim(); if (!n) return;
+    $('#newName').value = '';
+    try { const g = addSeat(game, n); if (mode === 'host') seats.push({token: null, conn: null}); commit(g); } catch (x) { error = x.message; render(); }
+    if (menu.open) openMenu(); return;
+  }
   code = $('#code').value.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (code.length !== 6) { error = 'The table code has 6 letters and numbers.'; return render(); }
   myName = $('#name').value.trim() || 'Friend'; save('-name', myName);
@@ -550,11 +685,11 @@ document.addEventListener('submit', e => {
 addEventListener('hashchange', () => { if (!mode) { screen = ''; render(); } });
 
 /* ---------- start, or pick up a saved table ---------- */
-const old = load(''), hash = location.hash.slice(1).toUpperCase();
+const old = load(GAME), hash = location.hash.slice(1).toUpperCase();
 if (old?.mode && (!hash || hash === old.code)) {
   mode = old.mode; code = old.code || '';
   if (mode === 'guest') { myName = old.name; connect(); }
-  else { game = old.game; joined = old.joined; guestToken = old.guestToken; if (mode === 'host') openTable(); }
+  else { game = old.game; joined = old.joined; seats = (old.tokens || []).map(token => ({token, conn: null})); if (mode === 'host') openTable(); }
   stayAwake();
 }
 render();

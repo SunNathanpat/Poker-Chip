@@ -38,6 +38,14 @@ input{display:block;width:100%;height:48px;margin-top:6px;padding:0 12px;border:
 .err{color:var(--go)!important;font-weight:650}
 hr{width:100%;border:0;border-top:2px solid var(--deep);margin:4px 0}
 
+/* thinking time */
+.tbar{height:8px;border-radius:4px;background:var(--deep);overflow:hidden}.tbar i{display:block;height:100%;background:var(--go)}
+.low .tbar i{background:#ff6a55}.low #tleft{color:#ff8a78}#tleft{font-variant-numeric:tabular-nums}
+/* bet amount */
+.amt{display:grid;grid-template-columns:112px minmax(0,1fr);gap:14px;align-items:center}
+.amt #amount{margin:0;background:var(--deep);border-color:var(--soft);font-size:22px;font-weight:800;text-align:center;appearance:textfield;-moz-appearance:textfield}
+#amount::-webkit-inner-spin-button,#amount::-webkit-outer-spin-button{appearance:none;margin:0}
+#slide{height:48px;margin:0;padding:0;border:0;background:none;accent-color:var(--go);touch-action:none;cursor:pointer}
 /* many players */
 .others{display:grid;grid-template-columns:repeat(var(--cols),minmax(0,1fr));gap:3px;background:var(--felt)}
 .pl{padding:9px 11px;background:var(--deep);border:3px solid transparent;font-size:14px}
@@ -135,7 +143,8 @@ function checkCfg(c) {
   }
   const {sb, bb} = levels ? levels[0] : pair(c);
   if (bb > stack) throw Error('The big blind can’t be more than the starting stack.');
-  return levels ? {stack, sb, bb, levels} : {stack, sb, bb};
+  if (c.think && !(Number.isInteger(Number(c.think)) && c.think >= 5 && c.think <= 600)) throw Error('Thinking time must be 5 to 600 seconds.');
+  return {stack, sb, bb, think: Number(c.think) || 0, ...(levels && {levels})};
 }
 // Blind timer. clock = {el: milliseconds already counted, at: when it last started, or 0 if paused}
 function timer(s, now) { // null when the game has fixed blinds
@@ -146,21 +155,30 @@ function timer(s, now) { // null when the game has fixed blinds
   const left = Math.max(0, begin + L[i].min * 60000 - el);
   return {i, begin, left, over: !left, on: !!s.clock.at, started: !!(s.clock.at || s.clock.el), sb: L[i].sb, bb: L[i].bb, next: L[i + 1] || null};
 }
+// Thinking time. turnAt = when this turn began; while paused, used = milliseconds already spent
+function thinking(s, now) { // milliseconds left, or null if nobody is on the clock
+  if (!s.cfg.think || s.phase !== 'bet') return null;
+  return Math.max(0, s.cfg.think * 1000 - Math.max(0, s.paused ? s.used : now - s.turnAt));
+}
+function setPaused(s, on, now) {
+  if (on && !s.paused) return {paused: true, used: now - s.turnAt};
+  return !on && s.paused ? {paused: false, turnAt: now - s.used} : {};
+}
 function newGame(names, cfg) {
   cfg = checkCfg(cfg);
   const all = v => names.map(() => v);
   return {hist: [], s: {rev: 1, cfg, names: names.map((n, i) => cleanName(n, 'Player ' + (i + 1))),
     stacks: all(cfg.stack), buyins: all(cfg.stack), out: all(false), // out: sitting out
-    live: all(false), bets: all(0), total: all(0), at: all(-1),      // this hand. at: the bet each player last acted on
+    dealt: all(false), live: all(false), bets: all(0), total: all(0), at: all(-1),      // this hand. at: the bet each player last acted on
     button: 0, turn: 0, street: 0, phase: 'ready', runout: false, high: 0, minRaise: cfg.bb, pots: [], won: all(0),
-    hand: 0, clock: {el: 0, at: 0}, extra: false, last: '', log: []}};
+    hand: 0, clock: {el: 0, at: 0}, paused: false, turnAt: 0, used: 0, extra: false, last: '', log: []}};
 }
 function addSeat(g, name) { // also added to earlier states, so undo never removes a player
   const n = g.s.names.length; if (n >= MAX) throw Error('This table is full.');
   name = cleanName(name, 'Player ' + (n + 1));
   for (let k = 2, base = name.slice(0, 13); g.s.names.includes(name); k++) name = base + ' ' + k;
   const f = s => { const c = s.cfg.stack; return {...s, names: [...s.names, name], stacks: [...s.stacks, c], buyins: [...s.buyins, c], out: [...s.out, false],
-    live: [...s.live, false], bets: [...s.bets, 0], total: [...s.total, 0], at: [...s.at, -1], won: [...s.won, 0]}; };
+    dealt: [...s.dealt, false], live: [...s.live, false], bets: [...s.bets, 0], total: [...s.total, 0], at: [...s.at, -1], won: [...s.won, 0]}; };
   return {s: {...f(g.s), rev: g.s.rev + 1}, hist: g.hist.map(f)};
 }
 const sum = a => a.reduce((x, y) => x + y, 0);
@@ -242,7 +260,7 @@ function step(s, seat, a, now) {
         s.cfg.sb = t.sb; s.cfg.bb = t.bb;
       }
       if (!is(s.button)) s.button = after(s, s.button, is);
-      s.live = s.names.map((_, i) => is(i)); s.hand++; s.street = 0; s.phase = 'bet'; s.high = s.minRaise = s.cfg.bb;
+      s.live = s.names.map((_, i) => is(i)); s.dealt = [...s.live]; s.hand++; s.street = 0; s.phase = 'bet'; s.high = s.minRaise = s.cfg.bb;
       const sb = on.length === 2 ? s.button : after(s, s.button, is), bb = after(s, sb, is); // with two players the dealer is small blind
       pay(s, sb, s.cfg.sb); pay(s, bb, s.cfg.bb);
       say(s, 'Hand ' + s.hand + ': blinds ' + s.cfg.sb + '/' + s.cfg.bb + ' are in');
@@ -271,6 +289,12 @@ function step(s, seat, a, now) {
       }
       return pass(s, seat);
     }
+    case 'timeout': { // check if that is free, otherwise fold
+      need('bet');
+      if (thinking(s, now) !== 0) throw Error('There is still time left.');
+      step(s, s.turn, {type: toCall(s, s.turn) ? 'fold' : 'call'}, now);
+      s.last = s.log[s.log.length - 1] = 'Out of time: ' + s.last; return;
+    }
     case 'dealt':
       need('deal');
       if (s.runout) return showdown(s);
@@ -297,7 +321,7 @@ function step(s, seat, a, now) {
     case 'blinds':
       need('ready');
       if (s.cfg.levels) throw Error('The timer sets the blinds in this game.');
-      s.cfg = checkCfg({stack: s.cfg.stack, sb: a.sb, bb: a.bb}); return say(s, 'Blinds are now ' + s.cfg.sb + '/' + s.cfg.bb);
+      s.cfg = checkCfg({stack: s.cfg.stack, think: s.cfg.think, sb: a.sb, bb: a.bb}); return say(s, 'Blinds are now ' + s.cfg.sb + '/' + s.cfg.bb);
     case 'new': {
       const f = newGame(s.names, s.cfg).s; f.rev = s.rev; Object.assign(s, f); return say(s, 'New game');
     }
@@ -306,22 +330,27 @@ function step(s, seat, a, now) {
 }
 function apply(g, seat, a, now = Date.now()) {
   if (a.type === 'clock') { // timer changes are not part of undo
-    const t = timer(g.s, now); if (!t) throw Error('This game has no timer.');
+    const t = timer(g.s, now);
+    if (!t) { // no blind timer: only the thinking time can be paused
+      if (!g.s.cfg.think || a.op !== 'toggle') throw Error('This game has no timer.');
+      return {s: {...g.s, ...setPaused(g.s, !g.s.paused, now), rev: g.s.rev + 1}, hist: g.hist};
+    }
     const el = g.s.clock.el + (g.s.clock.at ? now - g.s.clock.at : 0), L = g.s.cfg.levels, at = t.on ? now : 0;
     let clock;
     if (a.op === 'toggle') clock = {el, at: t.on ? 0 : now};
     else if (a.op === 'next') clock = {el: t.begin + L[t.i].min * 60000, at};
     else if (a.op === 'back') clock = {el: el - t.begin > 3000 || !t.i ? t.begin : t.begin - L[t.i - 1].min * 60000, at};
     else throw Error('Unknown move.');
-    return {s: {...g.s, clock, rev: g.s.rev + 1}, hist: g.hist};
+    return {s: {...g.s, clock, ...(a.op === 'toggle' && setPaused(g.s, t.on, now)), rev: g.s.rev + 1}, hist: g.hist};
   }
   if (a.type === 'undo') {
     if (!g.hist.length) throw Error('Nothing to undo.');
     const s = structuredClone(g.hist.at(-1)); s.rev = g.s.rev + 1; s.names = g.s.names; s.last = 'Last move undone';
-    if (!(s.hand && !g.s.hand)) s.clock = g.s.clock; // undoing "new game" also brings its clock back
+    s.turnAt = now; s.used = 0;
+    if (!(s.hand && !g.s.hand)) { s.clock = g.s.clock; s.paused = g.s.paused; } // undoing "new game" also brings its clock back
     return {s, hist: g.hist.slice(0, -1)};
   }
-  const s = structuredClone(g.s); step(s, seat, a, now); s.rev++;
+  const s = structuredClone(g.s); step(s, seat, a, now); s.rev++; s.turnAt = now; s.used = 0;
   return {s, hist: [...g.hist, g.s].slice(-HIST)};
 }
 </script>
@@ -480,7 +509,7 @@ function render() {
   else if (want === 'lobby') lobby(); else if (want === 'joining') joining(); else if (want === 'timer') timerPage(); else table();
   screen = want; mark = clockMark();
 }
-const setup = {stack: 500, timed: true, sb: 5, bb: 10, levels: [[8, 5, 10], [8, 10, 20], [8, 15, 30], [8, 25, 50]].map(([min, sb, bb]) => ({min, sb, bb})), ...load('-setup')};
+const setup = {stack: 500, limit: true, think: 30, timed: true, sb: 5, bb: 10, levels: [[8, 5, 10], [8, 10, 20], [8, 15, 30], [8, 25, 50]].map(([min, sb, bb]) => ({min, sb, bb})), ...load('-setup')};
 function blindsForm() {
   const f = (id, v, name) => `<input id="${id}" type="number" inputmode="numeric" min="1" value="${esc(v)}" aria-label="${name}">`;
   $('#blinds').innerHTML = setup.timed ? `<div class="lv"><span>Minutes</span><span>Small blind</span><span>Big blind</span><span></span></div>
@@ -493,7 +522,8 @@ function total() { const t = $('#total'); if (t) t.textContent = 'Game ends afte
 document.addEventListener('input', e => {
   const m = /^(min|sb|bb)-(\d+)$/.exec(e.target.id);
   if (m) setup.levels[m[2]][m[1]] = e.target.value;
-  else if (['stack', 'sb', 'bb'].includes(e.target.id)) setup[e.target.id] = e.target.value;
+  else if (['stack', 'sb', 'bb', 'think'].includes(e.target.id)) setup[e.target.id] = e.target.value;
+  else if (e.target.id === 'limit') { setup.limit = e.target.checked; $('#secs').hidden = !setup.limit; }
   else if (e.target.id === 'timed') { setup.timed = e.target.checked; blindsForm(); }
   total();
 });
@@ -505,7 +535,23 @@ function beep(n) {
   try { for (let i = 0; i < n; i++) { const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * .35; o.frequency.value = 880; g.gain.setValueAtTime(.3, t); g.gain.exponentialRampToValueAtTime(.001, t + .3); o.connect(g).connect(audio.destination); o.start(t); o.stop(t + .3); } } catch {}
   try { navigator.vibrate?.(300); } catch {}
 }
+let ticked = Date.now(), warned = -1;
+const lowTime = s => Math.min(10, s.cfg.think / 3) * 1000;
+function thinkTick() {
+  const gap = Date.now() - ticked; ticked = Date.now();
+  if (!game || !joined && mode !== 'guest') return;
+  const s = game.s, left = thinking(s, now()); if (left === null) return;
+  if (mode !== 'guest') {
+    if (gap > 5000 && !s.paused) { game = {...game, s: {...s, turnAt: Date.now(), used: 0}}; persist(); if (mode === 'host') share(); return; } // this phone was asleep: give the turn back
+    if (!left && !s.paused) { try { commit(apply(game, s.turn, {type: 'timeout'})); beep(1); } catch {} return; }
+  }
+  const text = $('#tleft'); if (!text) return;
+  text.textContent = tick(left) + (s.paused ? ' paused' : ''); $('#tfill').style.width = left / s.cfg.think / 10 + '%';
+  const low = left <= lowTime(s); $('#ctl').classList.toggle('low', low);
+  if (low && left && !s.paused && warned !== s.rev && canAct(s.turn)) { warned = s.rev; beep(1); }
+}
 setInterval(() => {
+  thinkTick();
   const t = game && timer(game.s, now()); if (!t) return;
   const was = mark, is = clockMark();
   if (was && was !== is) { if (t.on) beep(t.over ? 4 : 2); render(); }
@@ -522,6 +568,7 @@ function home() {
   const h = location.hash.slice(1).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6), n = esc(load('-name') || '');
   const join = `<form id="join" class="page" style="padding:0;flex:none;gap:12px"><label>Table code<input id="code" value="${h}" maxlength="6" autocapitalize="characters" autocomplete="off" required></label><button class="${h ? 'go' : ''}">Join table</button></form>`;
   const make = `<label>Chips each<input id="stack" type="number" inputmode="numeric" min="2" value="${esc(setup.stack)}"></label><label class="check"><input id="timed" type="checkbox" ${setup.timed ? 'checked' : ''}>Raise the blinds on a timer</label><div id="blinds" class="levels"></div>
+    <label class="check"><input id="limit" type="checkbox" ${setup.limit ? 'checked' : ''}>Limit thinking time on each turn</label><label id="secs" ${setup.limit ? '' : 'hidden'}>Seconds per turn<input id="think" type="number" inputmode="numeric" min="5" max="600" value="${esc(setup.think)}"></label>
     <button class="${h ? '' : 'go'}" data-a="create">Create table, everyone on their own phone</button><button data-a="local">Play on this phone only</button><button id="timerOnly" data-a="timer">Timer only, any number of players</button>`;
   app.innerHTML = `<div class="page">${hero}<h1>Table chips</h1><p>You bring the cards. This keeps the chips, bets and pot for 2 to 22 players.</p>
     <label>Your name<input id="name" value="${n}" maxlength="16" autocomplete="nickname"></label><p id="err" class="err" role="alert"></p>
@@ -551,16 +598,18 @@ function seatRow(s, p) {
 }
 function status(s, p) {
   if (s.phase !== 'ready' && s.live[p]) return !s.stacks[p] ? 'All-in' + (s.bets[p] ? ' · ' + fmt(s.bets[p]) : '') : s.bets[p] ? 'Bet ' + fmt(s.bets[p]) : '';
+  if (s.phase !== 'ready' && s.dealt[p]) return 'Folded';
   if (s.out[p]) return 'Sitting out';
   if (!s.stacks[p]) return 'Out of chips';
-  return s.phase === 'ready' ? '' : s.total[p] ? 'Folded' : 'Next hand';
+  return s.phase === 'ready' ? '' : 'Next hand';
 }
 function player(s, p) {
   const quiet = s.phase === 'ready' ? s.out[p] || !s.stacks[p] : !s.live[p];
   return `<div class="pl ${s.phase === 'bet' && s.turn === p ? 'on' : ''} ${quiet ? 'no' : ''}"><div class="who"><b>${esc(s.names[p])}</b>${s.button === p ? '<span class="d" title="Dealer" aria-label="Dealer">D</span>' : ''}</div><div class="num">${fmt(s.stacks[p])}</div><small>${status(s, p)}${linked(p) || mode === 'local' ? '' : ' (no phone)'}</small></div>`;
 }
 function table() {
-  const s = game.s, N = s.names.length, solo = mode === 'local', total = potOf(s), t = timer(s, now()), up = t && (t.sb !== s.cfg.sb || t.bb !== s.cfg.bb), bl = up ? t : s.cfg;
+  const s = game.s, N = s.names.length, solo = mode === 'local', total = potOf(s) - sum(s.won), t = timer(s, now()), up = t && (t.sb !== s.cfg.sb || t.bb !== s.cfg.bb), bl = up ? t : s.cfg;
+  const typing = betRev === s.rev && document.activeElement?.id === 'amount' ? $('#amount').value : null;
   if (betRev !== s.rev) { bet = 0; picked = []; betRev = s.rev; }
   const net = mode === 'guest' && !live ? '<div class="net" role="status">Connection lost. Reconnecting…</div>' : '';
   const rest = solo ? s.names.map((_, i) => i) : s.names.slice(1).map((_, i) => (me + 1 + i) % N);
@@ -568,8 +617,31 @@ function table() {
     <div class="others" style="--cols:${rest.length < 3 ? rest.length : rest.length === 4 ? 2 : 3}">${rest.map(p => player(s, p)).join('')}</div>
     <div class="mid"><div class="pot">${piles(total)}<div class="num">${fmt(total)}</div><p>Pot${s.phase === 'ready' ? '' : ' · ' + STREET[s.phase === 'deal' ? s.street - 1 : s.street]}</p></div>${solo ? '' : `<div class="bet">${s.phase === 'ready' ? '' : 'You: ' + (status(s, me) || 'no bet yet')}</div>`}<p class="note" role="status">${esc(error || s.last)}</p></div>
     ${solo ? '' : seatRow(s, me)}<div class="ctl" id="ctl">${controls(s)}</div>`;
+  if (typing !== null && $('#amount')) { const b = $('#amount'); b.focus(); b.value = typing; bet = typing === '' ? NaN : Number(typing); showBet(b); }
   if (s.phase === 'bet' && !solo && s.turn === me && buzzed !== s.rev) { buzzed = s.rev; try { if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(80); } catch {} }
 }
+// The slider moves in small blinds, and its last stop is always all-in.
+const slideMax = (s, r) => Math.ceil((r.max - r.min) / s.cfg.sb);
+const slideAt = (s, r) => bet === r.max ? slideMax(s, r) : Math.min(slideMax(s, r) - 1, Math.round((bet - r.min) / s.cfg.sb));
+const raiseText = (s, r) => (bet === r.max ? 'All-in' : s.high ? 'Raise to' : 'Bet') + ' ' + fmt(bet);
+function showBet(from) { // update in place, so typing and dragging are never interrupted
+  const s = game.s, r = raiseRange(s, s.turn), box = $('#amount'), bar = $('#slide'), go = $('#raise'); if (!r || !go) return;
+  const ok = Number.isInteger(bet) && bet >= r.min && bet <= r.max;
+  if (box && from !== box) box.value = bet;
+  if (bar && ok) { if (from !== bar) bar.value = slideAt(s, r); bar.setAttribute('aria-valuetext', bet); }
+  go.disabled = !ok || (mode === 'guest' && !live);
+  go.textContent = ok ? raiseText(s, r) : fmt(r.min) + ' to ' + fmt(r.max);
+}
+document.addEventListener('input', e => {
+  if (e.target.id === 'amount') { bet = e.target.value === '' ? NaN : Number(e.target.value); showBet(e.target); }
+  if (e.target.id === 'slide') {
+    const s = game.s, r = raiseRange(s, s.turn), k = Number(e.target.value);
+    bet = k >= slideMax(s, r) ? r.max : r.min + k * s.cfg.sb; showBet(e.target);
+  }
+});
+document.addEventListener('change', e => { if (e.target.id === 'amount') setBet(bet || 0); }); // done typing: move to the nearest allowed bet
+document.addEventListener('keydown', e => { if (e.target.id === 'amount' && e.key === 'Enter') e.target.blur(); });
+document.addEventListener('focusin', e => { if (e.target.id === 'amount') e.target.select(); });
 function controls(s) {
   const off = mode === 'guest' && !live ? 'disabled' : '', boss = mode !== 'guest', name = i => esc(s.names[i]);
   if (s.phase === 'ready') {
@@ -595,16 +667,20 @@ function controls(s) {
       <div class="pick">${who.map(i => `<button data-a="pick" data-v="${i}" aria-pressed="${picked.includes(i)}">${name(i)}</button>`).join('')}</div>
       <button class="go" data-a="win" ${picked.length ? off : 'disabled'}>${picked.length > 1 ? 'Split between ' + picked.length : picked.length ? name(picked[0]) + ' wins' : 'Pick the winner'}</button>`;
   }
-  if (!canAct(s.turn)) return `<p>Waiting for ${name(s.turn)}</p>`;
+  const left = thinking(s, now()), secs = left === null ? '' : ` · <span id="tleft">${tick(left)}${s.paused ? ' paused' : ''}</span>`;
+  const bar = left === null ? '' : `<div class="tbar" aria-hidden="true"><i id="tfill" style="width:${left / s.cfg.think / 10}%"></i></div>`;
+  if (!canAct(s.turn)) return `<p>Waiting for ${name(s.turn)}${secs}</p>${bar}`;
   const p = s.turn, need = toCall(s, p), r = raiseRange(s, p), word = s.high ? 'Raise to' : 'Bet';
-  let h = `<p>${mode === 'local' ? name(p) + '’s turn' : p === me ? 'Your turn' : name(p) + '’s turn. Move for them.'}</p>`;
+  let h = `<p>${mode === 'local' ? name(p) + '’s turn' : p === me ? 'Your turn' : name(p) + '’s turn. Move for them.'}${secs}</p>${bar}`;
   if (r) {
-    bet = Math.min(r.max, Math.max(r.min, bet));
+    bet = Math.min(r.max, Math.max(r.min, bet || 0));
     const coins = s.cfg.sb % 5 || s.cfg.bb % 5 ? [1, 5, 25, 100, 500] : [5, 25, 100, 500];
+    if (r.max > r.min) h += `<div class="amt"><input id="amount" type="number" inputmode="numeric" min="${r.min}" max="${r.max}" value="${bet}" aria-label="${word} amount">
+      <input id="slide" type="range" min="0" max="${slideMax(s, r)}" value="${slideAt(s, r)}" aria-label="${word} amount slider" aria-valuetext="${bet}"></div>`;
     h += `<div class="chips">${coins.map(v => `<button class="c${v}" data-a="add" data-v="${v}" aria-label="Add ${v}">${v}</button>`).join('')}</div>
       <div class="row quick"><button data-a="min">Min</button><button data-a="half">½ pot</button><button data-a="full">Pot</button><button data-a="max">All-in</button></div>`;
   }
-  h += `<div class="row">${need ? `<button data-a="fold" ${off}>Fold</button>` : ''}<button class="${r ? '' : 'go'}" data-a="call" ${off}>${need ? 'Call ' + fmt(need) : 'Check'}</button>${r ? `<button class="go" data-a="raise" ${off}>${bet === r.max ? 'All-in' : word} ${fmt(bet)}</button>` : ''}</div>`;
+  h += `<div class="row">${need ? `<button data-a="fold" ${off}>Fold</button>` : ''}<button class="${r ? '' : 'go'}" data-a="call" ${off}>${need ? 'Call ' + fmt(need) : 'Check'}</button>${r ? `<button id="raise" class="go" data-a="raise" ${off}>${raiseText(s, r)}</button>` : ''}</div>`;
   return h;
 }
 function openMenu() {
@@ -614,7 +690,7 @@ function openMenu() {
     <section><b>Players</b><ul class="list">${s.names.map((x, p) => `<li><span>${esc(x)} <small>${net(p)}${s.out[p] ? ', sitting out' : ''}</small></span>${free && (boss || p === me) ? `<button data-a="rebuy" data-v="${p}">Add ${fmt(s.cfg.stack)}</button><button data-a="sit" data-v="${p}">${s.out[p] ? 'Return' : 'Sit out'}</button>` : ''}</li>`).join('')}</ul>
     ${free ? '' : '<p>You can add chips or sit out between hands.</p>'}
     ${boss ? '<form id="addForm" class="add"><label>Add a player without a phone<input id="newName" maxlength="16" autocomplete="off"></label><button>Add</button></form>' : ''}
-    ${free && boss && !t ? `<div class="two"><label>Small blind<input id="msb" type="number" inputmode="numeric" value="${esc(s.cfg.sb)}"></label><label>Big blind<input id="mbb" type="number" inputmode="numeric" value="${esc(s.cfg.bb)}"></label></div><button data-a="blinds">Change blinds</button>` : ''}</section>${t ? `<section><b>Blind timer</b>${clockButtons(t)}</section>` : ''}
+    ${free && boss && !t ? `<div class="two"><label>Small blind<input id="msb" type="number" inputmode="numeric" value="${esc(s.cfg.sb)}"></label><label>Big blind<input id="mbb" type="number" inputmode="numeric" value="${esc(s.cfg.bb)}"></label></div><button data-a="blinds">Change blinds</button>` : ''}</section>${t ? `<section><b>${s.cfg.think ? 'Blind and turn timers' : 'Blind timer'}</b>${clockButtons(t)}</section>` : s.cfg.think ? `<section><b>Turn timer</b><button data-a="clock" data-op="toggle">${s.paused ? 'Resume' : 'Pause'}</button></section>` : ''}
     <section><b>Recent moves</b><ol>${s.log.slice().reverse().map(x => `<li>${esc(x)}</li>`).join('') || '<li>No moves yet</li>'}</ol></section>
     <section>${mode === 'local' ? '' : `<button data-a="copy">Share link (code ${esc(code)})</button>`}<div class="two">${boss ? '<button data-a="new">New game</button>' : ''}<button data-a="leave">Leave table</button></div><button class="go" style="background:var(--go)" data-a="close">Back to table</button></section>`;
   if (!menu.open) menu.showModal();
@@ -623,13 +699,13 @@ function openMenu() {
 /* ---------- taps ---------- */
 function begin(kind) {
   myName = $('#name').value.trim(); save('-name', myName);
-  try { game = newGame([myName || 'Player 1'], {stack: setup.stack, sb: setup.sb, bb: setup.bb, levels: setup.timed ? setup.levels : null}); }
+  try { game = newGame([myName || 'Player 1'], {stack: setup.stack, sb: setup.sb, bb: setup.bb, levels: setup.timed ? setup.levels : null, think: setup.limit ? setup.think || -1 : 0}); }
   catch (e) { error = e.message; return render(); }
   save('-setup', setup); mode = kind; error = ''; joined = kind === 'timer'; me = 0; seats = kind === 'host' ? [{token: null, conn: null}] : [];
   if (kind === 'host') { code = random(6); openTable(); }
   persist(); stayAwake(); render(); scrollTo(0, 0);
 }
-const setBet = v => { const r = raiseRange(game.s, game.s.turn); bet = Math.min(r.max, Math.max(r.min, Math.floor(v))); $('#ctl').innerHTML = controls(game.s); };
+const setBet = v => { const r = raiseRange(game.s, game.s.turn); if (!r) return; bet = Math.min(r.max, Math.max(r.min, Math.floor(v))); showBet(); };
 const sure = (b, text, fn) => { if (armed === b.dataset.a) { armed = false; fn(); } else { armed = b.dataset.a; b.textContent = text; } };
 document.addEventListener('click', async e => {
   try { audio ??= new AudioContext(); if (audio.state === 'suspended') audio.resume(); } catch {}
@@ -657,7 +733,7 @@ document.addEventListener('click', async e => {
     try { await navigator.clipboard.writeText(url); b.textContent = 'Link copied'; } catch { b.textContent = url; }
     setTimeout(() => { if (b.isConnected && b.textContent === 'Link copied') b.textContent = label; }, 2000); return;
   }
-  if (a === 'add') return setBet(bet + v);
+  if (a === 'add') return setBet((bet || 0) + v);
   if (a === 'min') return setBet(0);
   if (a === 'max') return setBet(Infinity);
   if (a === 'half' || a === 'full') { // a pot-size raise counts the call first
@@ -689,7 +765,7 @@ const old = load(GAME), hash = location.hash.slice(1).toUpperCase();
 if (old?.mode && (!hash || hash === old.code)) {
   mode = old.mode; code = old.code || '';
   if (mode === 'guest') { myName = old.name; connect(); }
-  else { game = old.game; joined = old.joined; seats = (old.tokens || []).map(token => ({token, conn: null})); if (mode === 'host') openTable(); }
+  else { game = old.game; game.s.turnAt = Date.now(); game.s.used = 0; joined = old.joined; seats = (old.tokens || []).map(token => ({token, conn: null})); if (mode === 'host') openTable(); }
   stayAwake();
 }
 render();
